@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>모찌 날씨 보내기</title>
+<style>
+  :root{color-scheme:light dark;--bg:light-dark(#f4f1ea,#15171a);--card:light-dark(#fff,#22252a);--ink:light-dark(#1d1d1f,#f2f2f2);--sub:light-dark(#666,#a8a8a8);--btn:light-dark(#1d1d1f,#f2f2f2);--btnInk:light-dark(#fff,#111)}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+  main{max-width:440px;margin:0 auto;padding:28px 18px 40px}
+  h1{font-size:26px;margin:0 0 4px}
+  .sub{color:var(--sub);font-size:14px;margin:0 0 18px}
+  .card{background:var(--card);border-radius:16px;padding:18px;margin-bottom:14px}
+  .big{font-size:48px;font-weight:700;line-height:1}
+  .row{display:flex;gap:16px;align-items:center}
+  .icon{font-size:15px;color:var(--sub)}
+  button{width:100%;min-height:56px;font-size:18px;font-weight:600;border:0;border-radius:14px;background:var(--btn);color:var(--btnInk);margin-top:6px;cursor:pointer}
+  button:disabled{opacity:.4}
+  button.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--sub)}
+  #log{font-size:14px;color:var(--sub);white-space:pre-line;min-height:1.5em}
+</style>
+</head>
+<body>
+<main>
+  <h1>모찌 날씨 보내기</h1>
+  <p class="sub">폰이 받아온 시간·날씨를 블루투스로 모찌에게 보내요.</p>
+
+  <div class="card">
+    <div class="row">
+      <div class="big" id="temp">--°</div>
+      <div>
+        <div id="desc">날씨 불러오는 중…</div>
+        <div class="icon" id="detail"></div>
+      </div>
+    </div>
+    <div class="icon" id="place" style="margin-top:8px"></div>
+  </div>
+
+  <button id="send" disabled>모찌 연결하고 보내기</button>
+  <button id="reload" class="ghost">날씨 다시 불러오기</button>
+
+  <div class="card" style="margin-top:14px"><div id="log"></div></div>
+</main>
+
+<script>
+{
+  const SERVICE = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+  const CHAR    = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+  const SEOUL = { lat: 37.5665, lon: 126.9780 };
+  const $ = id => document.getElementById(id);
+  let wx = null, ch = null;
+
+  const DESC = c => c === 0 ? '맑음' : c <= 2 ? '구름 조금' : c === 3 ? '흐림' :
+    (c === 45 || c === 48) ? '안개' : ((c >= 71 && c <= 77) || c === 85 || c === 86) ? '눈' :
+    c >= 95 ? '천둥번개' : '비';
+
+  const log = m => { $('log').textContent = m; };
+
+  function getPos() {
+    return new Promise(res => {
+      if (!navigator.geolocation) return res({ ...SEOUL, here: false });
+      navigator.geolocation.getCurrentPosition(
+        p => res({ lat: p.coords.latitude, lon: p.coords.longitude, here: true }),
+        () => res({ ...SEOUL, here: false }),
+        { timeout: 8000, maximumAge: 600000 });
+    });
+  }
+
+  async function loadWeather() {
+    $('send').disabled = true;
+    $('desc').textContent = '날씨 불러오는 중…';
+    try {
+      const p = await getPos();
+      const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + p.lat.toFixed(4) +
+        '&longitude=' + p.lon.toFixed(4) +
+        '&current=temperature_2m,relative_humidity_2m,weather_code,is_day' +
+        '&daily=temperature_2m_max,temperature_2m_min&timezone=Asia%2FSeoul&forecast_days=1';
+      const j = await (await fetch(url)).json();
+      wx = {
+        c: j.current.temperature_2m, h: j.current.relative_humidity_2m,
+        w: j.current.weather_code, d: j.current.is_day,
+        x: j.daily.temperature_2m_max[0], n: j.daily.temperature_2m_min[0]
+      };
+      $('temp').textContent = Math.round(wx.c) + '°';
+      $('desc').textContent = DESC(wx.w);
+      $('detail').textContent = '최고 ' + Math.round(wx.x) + '° / 최저 ' + Math.round(wx.n) + '° · 습도 ' + wx.h + '%';
+      $('place').textContent = p.here ? '현재 위치 기준' : '위치 권한이 없어 서울 기준';
+      $('send').disabled = false;
+      log('준비 완료. 모찌를 켜고 "보내기"를 누르세요.');
+    } catch (e) {
+      $('desc').textContent = '날씨를 못 불러왔어요';
+      log('인터넷 연결을 확인하고 "다시 불러오기"를 눌러 주세요.');
+    }
+  }
+
+  async function connect() {
+    const dev = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'MOCHI' }], optionalServices: [SERVICE]
+    });
+    dev.addEventListener('gattserverdisconnected', () => { ch = null; });
+    const server = await dev.gatt.connect();
+    const svc = await server.getPrimaryService(SERVICE);
+    ch = await svc.getCharacteristic(CHAR);
+  }
+
+  async function send() {
+    if (!navigator.bluetooth) {
+      log('이 브라우저는 블루투스를 지원하지 않아요.\n안드로이드: 크롬 / 아이폰: Bluefy 앱으로 열어 주세요.');
+      return;
+    }
+    if (!wx) return;
+    try {
+      $('send').disabled = true;
+      if (!ch) { log('모찌 찾는 중…'); await connect(); }
+      const t = Math.floor(Date.now() / 1000);
+      const msg = 't=' + t + ';c=' + wx.c + ';h=' + wx.h + ';x=' + wx.x +
+                  ';n=' + wx.n + ';w=' + wx.w + ';d=' + wx.d;
+      await ch.writeValueWithResponse(new TextEncoder().encode(msg));
+      log('보냈어요! 모찌가 웃으면 성공이에요. (' + new Date().toLocaleTimeString('ko-KR') + ')');
+    } catch (e) {
+      ch = null;
+      log('보내기 실패: ' + (e && e.message ? e.message : e) + '\n모찌가 켜져 있고 와이파이 없이 블루투스 모드인지 확인하세요.');
+    } finally {
+      $('send').disabled = !wx;
+    }
+  }
+
+  $('send').addEventListener('click', send);
+  $('reload').addEventListener('click', loadWeather);
+  loadWeather();
+}
+</script>
+</body>
+</html>
